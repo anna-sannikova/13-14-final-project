@@ -1,30 +1,44 @@
-//addtask.go
 package api
 
 import (
     "encoding/json"
     "net/http"
     "strings"
-	"strconv"
-	"fmt"
-	"io"
-	"bytes"
+    "strconv"
+    "fmt"
+    "log"
+    "io"
+    "bytes"
     "13-14-final-project/pkg/db"
-	"time"
+    "time"
     "13-14-final-project/pkg/utils"
 )
 
-// Функция для записи JSON-ответа
-//func writeJson(w http.ResponseWriter, data any) {
-//    w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-//    json.NewEncoder(w).Encode(data)
-//}
-func writeJson(w http.ResponseWriter, data any) {
+// Функция для записи JSON-ответа с указанием статуса
+func writeJson(w http.ResponseWriter, data any, statusCode int) {
     w.Header().Set("Content-Type", "application/json; charset=UTF-8")
-    if err := json.NewEncoder(w).Encode(data); err != nil {
-        http.Error(w, "Ошибка кодирования JSON", http.StatusInternalServerError)
+
+	if statusCode == http.StatusNoContent {
+        // Отправляем пустой JSON-объект
+        empty := map[string]any{}
+        err := json.NewEncoder(w).Encode(empty)
+        if err != nil {
+            http.Error(w, "Ошибка при кодировании JSON", http.StatusInternalServerError)
+            return
+        }
+        w.WriteHeader(statusCode)
+        return
+    }
+
+    w.WriteHeader(statusCode)
+    
+    err := json.NewEncoder(w).Encode(data)
+    if err != nil {
+        log.Printf("Ошибка кодирования JSON: %v", err)
+        http.Error(w, "Ошибка при кодировании JSON", http.StatusInternalServerError)
     }
 }
+
 func addTaskHandler(w http.ResponseWriter, r *http.Request) {
     var task db.Task
     
@@ -32,36 +46,22 @@ func addTaskHandler(w http.ResponseWriter, r *http.Request) {
     err := json.NewDecoder(r.Body).Decode(&task)
     defer r.Body.Close()
     if err != nil {
-        writeJson(w, map[string]string{"error": "Ошибка десериализации JSON"})
+        writeJson(w, map[string]string{"error": "Ошибка десериализации JSON"}, http.StatusBadRequest)
         return
     }
-        
     
     // Проверка обязательных полей
     if task.Title == "" {
-        writeJson(w, map[string]string{"error": "Не указан заголовок задачи"})
+        writeJson(w, map[string]string{"error": "Не указан заголовок задачи"}, http.StatusBadRequest)
         return
     }
-    
-    // Сохраняем исходную дату для проверки
-   // originalDate := task.Date
     
     // Проверка даты
     err = db.CheckDate(&task)
     if err != nil {
-        writeJson(w, map[string]string{"error": "Ошибка проверки даты: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Ошибка проверки даты: " + err.Error()}, http.StatusBadRequest)
         return
     }
-    
-    // Если дата изменилась, проверяем, была ли она пустой или "today"
-   // if originalDate != "" && originalDate != "today" && originalDate != task.Date {
-    //    writeJson(w, map[string]string{"error": "Дата должна оставаться неизменной"})
-       // return
-   // }
-    //if originalDate != "" && originalDate != task.Date {
-    //    writeJson(w, map[string]string{"error": "Дата должна оставаться неизменной"})
-    //    return
-    //}
     
     // Проверка правил повторения
     validRepeats := map[string]bool{
@@ -73,7 +73,7 @@ func addTaskHandler(w http.ResponseWriter, r *http.Request) {
         parts := strings.Split(task.Repeat, " ")
         if len(parts) > 0 {
             if !validRepeats[parts[0]] {
-                writeJson(w, map[string]string{"error": "Недопустимое правило повторения"})
+                writeJson(w, map[string]string{"error": "Недопустимое правило повторения"}, http.StatusBadRequest)
                 return
             }
         }
@@ -82,7 +82,7 @@ func addTaskHandler(w http.ResponseWriter, r *http.Request) {
     // Добавление в БД
     id, err := db.AddTask(&task)
     if err != nil {
-        writeJson(w, map[string]string{"error": "Ошибка добавления задачи: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Ошибка добавления задачи: " + err.Error()}, http.StatusInternalServerError)
         return
     }
     
@@ -91,245 +91,228 @@ func addTaskHandler(w http.ResponseWriter, r *http.Request) {
         "id": id,
         "message": "Задача успешно добавлена",
         "task": task,
-    })
+    }, http.StatusOK)
 }
 
 // Основной обработчик /api/task
 func taskHandler(w http.ResponseWriter, r *http.Request) {
-	var task db.Task
     switch r.Method {
     case http.MethodPost:
-        addTaskHandler(w, r)
-        
+        handlePostTask(w, r)
     case http.MethodGet:
-		fmt.Printf("Выбран метод GET")
-        id := r.URL.Query().Get("id")
-        if id == "" {
-            writeJson(w, map[string]string{"error": "Не указан идентификатор"})
-			fmt.Printf("Не указан идентификатор")
-            return
-        }
-        
-        task, err := db.GetTask(id)
-        if err != nil {
-            writeJson(w, map[string]string{"error": err.Error()})
-            return
-        }
-        
-        writeJson(w, map[string]any{
-            "id": strconv.FormatInt(task.ID, 10),
-            "date":    task.Date,
-            "title":   task.Title,
-            "comment": task.Comment,
-            "repeat":  task.Repeat,
-        })
-        
+        handleGetTask(w, r)
     case http.MethodPut:
+        handlePutTask(w, r)
+    case http.MethodDelete:
+        handleDeleteTask(w, r)
+    default:
+        writeJson(w, map[string]any{
+            "error": "Метод не поддерживается",
+            "allowed_methods": []string{"POST", "GET", "PUT", "DELETE"},
+        }, http.StatusMethodNotAllowed)
+    }
+}
+
+// Обработка POST запроса
+func handlePostTask(w http.ResponseWriter, r *http.Request) {
+    addTaskHandler(w, r)
+}
+
+// Обработка GET запроса
+func handleGetTask(w http.ResponseWriter, r *http.Request) {
+    fmt.Printf("Выбран метод GET")
+    id := r.URL.Query().Get("id")
+    if id == "" {
+        writeJson(w, map[string]string{"error": "Не указан идентификатор"}, http.StatusBadRequest)
+        return
+    }
+
+    task, err := db.GetTask(id)
+    if err != nil {
+        writeJson(w, map[string]string{"error": err.Error()}, http.StatusNotFound)
+        return
+    }
+
+    writeJson(w, map[string]any{
+        "id": strconv.FormatInt(task.ID, 10),
+        "date": task.Date,
+        "title": task.Title,
+        "comment": task.Comment,
+        "repeat": task.Repeat,
+    }, http.StatusOK)
+}
+
+// Обработка PUT запроса
+func handlePutTask(w http.ResponseWriter, r *http.Request) {
     fmt.Printf("Выбран метод PUT")
     
     // Читаем тело запроса
     body, err := io.ReadAll(r.Body)
     if err != nil {
-        writeJson(w, map[string]string{"error": "Ошибка чтения тела запроса: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Ошибка чтения тела запроса: " + err.Error()}, http.StatusBadRequest)
         return
     }
     defer r.Body.Close()
     
     // Создаем временную структуру для десериализации
     type tempTask struct {
-        ID      string    `json:"id"`
-        Date    string    `json:"date"`
-        Title   string    `json:"title"`
-        Comment string    `json:"comment"`
-        Repeat  string    `json:"repeat"`
-	}
+        ID string `json:"id"`
+        Date string `json:"date"`
+        Title string `json:"title"`
+        Comment string `json:"comment"`
+        Repeat string `json:"repeat"`
+    }
     
     var temp tempTask
+    var task db.Task
     err = json.NewDecoder(bytes.NewBuffer(body)).Decode(&temp)
     if err != nil {
-        fmt.Printf("Ошибка десериализации JSON: %v\n", err)
-        fmt.Printf("Невалидный JSON: %s\n", string(body))
-        writeJson(w, map[string]string{"error": "Ошибка десериализации JSON: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Ошибка десериализации JSON: " + err.Error()}, http.StatusBadRequest)
         return
     }
 
-	fmt.Printf("Десериализованные данные: %+v\n", temp) 
-
     // Проверяем, что ID присутствует и не пустой
     if temp.ID == "" {
-        writeJson(w, map[string]string{"error": "ID не может быть пустым"})
+        writeJson(w, map[string]string{"error": "ID не может быть пустым"}, http.StatusBadRequest)
         return
     }
     
     // Преобразуем ID в int64
     id, err := strconv.ParseInt(temp.ID, 10, 64)
     if err != nil {
-        fmt.Printf("Ошибка преобразования ID: %v\n", err)
-        writeJson(w, map[string]string{"error": "Неверный формат ID: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Неверный формат ID: " + err.Error()}, http.StatusBadRequest)
         return
     }
     
-	    // Создаем объект db.Task с правильным типом ID
-    //task := db.Task{
-    //    ID:      id,
-    //    Date:    temp.Date,
-    //    Title:   temp.Title,
-    //    Comment: temp.Comment,
-    //    Repeat:  temp.Repeat,
-    //}
-
-	fmt.Printf("Получившийся id: %+v\n", id)
     task.ID = id
-	task.Date = temp.Date
+    task.Date = temp.Date
     task.Title = temp.Title
     task.Comment = temp.Comment
     task.Repeat = temp.Repeat
 
-	fmt.Printf("Получившийся task.ID: %+v\n", task.ID)
     // Проверка на положительный ID
     if task.ID <= 0 {
-        writeJson(w, map[string]string{"error": "ID должен быть положительным числом"})
+        writeJson(w, map[string]string{"error": "ID должен быть положительным числом"}, http.StatusBadRequest)
         return
     }
 
-    fmt.Printf("Полученная задача для обновления: %+v\n", task)
-    
     // Проверяем существование задачи перед обновлением
     _, err = db.GetTask(temp.ID)
     if err != nil {
-        writeJson(w, map[string]string{"error": "Задача не найдена для обновления"})
-		fmt.Printf("Задача не найдена для обновления")
+        writeJson(w, map[string]string{"error": "Задача не найдена для обновления"}, http.StatusNotFound)
         return
     }
 
-        if task.ID == 0 {
-            writeJson(w, map[string]string{"error": "Не указан идентификатор задачи"})
-            return
-        }
-        
-        // Проверка обязательных полей
-        if task.Title == "" {
-            writeJson(w, map[string]string{"error": "Не указан заголовок задачи"})
-            return
-        }
-        
-        // Проверка даты
-        err = db.CheckDate(&task)
-        if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка проверки даты: " + err.Error()})
-            return
-        }
-        
-        // Проверка правил повторения
-        validRepeats := map[string]bool{
-            "d": true,
-            "y": true,
-        }
-        
-        if task.Repeat != "" {
-            parts := strings.Split(task.Repeat, " ")
-            if len(parts) > 0 {
-                if !validRepeats[parts[0]] {
-                    writeJson(w, map[string]string{"error": "Недопустимое правило повторения"})
-                    return
+    // Проверка обязательных полей
+    if task.Title == "" {
+        writeJson(w, map[string]string{"error": "Не указан заголовок задачи"}, http.StatusBadRequest)
+        return
+    }
+    
+    // Проверка даты
+    err = db.CheckDate(&task)
+    if err != nil {
+        writeJson(w, map[string]string{"error": "Ошибка проверки даты: " + err.Error()}, http.StatusBadRequest)
+        return
+    }
+    
+    // Проверка правил повторения
+    validRepeats := map[string]bool{
+        "d": true,
+        "y": true,
+    }
+	if task.Repeat != "" {
+                    parts := strings.Split(task.Repeat, " ")
+                    if len(parts) > 0 {
+                        if !validRepeats[parts[0]] {
+                            writeJson(w, map[string]string{"error": "Недопустимое правило повторения"}, http.StatusBadRequest)
+                            return
+                        }
+                    }
                 }
-            }
-        }
-        
-        err = db.UpdateTask(&task)
-        if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка обновления задачи: " + err.Error()})
-            return
-        }
-        
-        writeJson(w, map[string]any{})
-    
-	case http.MethodDelete:
+                
+    // Обновление задачи в БД
+    err = db.UpdateTask(&task)
+    if err != nil {
+        writeJson(w, map[string]string{"error": "Ошибка обновления задачи: " + err.Error()}, http.StatusInternalServerError)
+        return
+    }
+                
+    writeJson(w, map[string]any{"message": "Задача успешно обновлена"}, http.StatusOK)
+}
+            
+// Обработка DELETE запроса
+func handleDeleteTask(w http.ResponseWriter, r *http.Request) {
     fmt.Printf("Выбран метод DELETE")
-    
+                
     id := r.URL.Query().Get("id")
     if id == "" {
-        writeJson(w, map[string]string{"error": "Не указан идентификатор задачи"})
+        writeJson(w, map[string]string{"error": "Не указан идентификатор задачи"}, http.StatusBadRequest)
         return
     }
-    
+                
     err := db.DeleteTask(id)
     if err != nil {
-        writeJson(w, map[string]string{"error": err.Error()})
+        writeJson(w, map[string]string{"error": err.Error()}, http.StatusNotFound)
         return
     }
-    
-        writeJson(w, map[string]any{})	
-
-    default:
-    writeJson(w, map[string]any{
-        "error": "Метод не поддерживается",
-        "allowed_methods": []string{"POST", "GET", "PUT"},
-    })
- }
+                
+    writeJson(w, map[string]any{"message": "Задача успешно удалена"}, http.StatusNoContent)
 }
-
+            
+// Обработка завершения задачи
 func taskDoneHandler(w http.ResponseWriter, r *http.Request) {
     id := r.URL.Query().Get("id")
     if id == "" {
-        http.Error(w, "ID не указан", http.StatusBadRequest)
-        fmt.Printf("ID не указан taskDoneHandler")
-		return
-
-    }
-    
-    task, err := db.GetTask(id)
-    if err != nil {
-        http.Error(w, "Задача не найдена", http.StatusNotFound)
-		fmt.Printf("Задача не найдена taskDoneHandler")
+       writeJson(w, map[string]string{"error": "ID не указан"}, http.StatusBadRequest)
         return
     }
-    
-    var response = make(map[string]interface{})
-    
+                
+    task, err := db.GetTask(id)
+    if err != nil {
+        writeJson(w, map[string]string{"error": "Задача не найдена"}, http.StatusNotFound)
+        return
+    }
+                
+    //var response = map[string]interface{}{}
+                
     if task.Repeat == "" {
-        // Для одноразовой задачи - удаляем
-        err = db.DeleteTask(id)
+    // Для одноразовой задачи - удаляем
+    err = db.DeleteTask(id)
         if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка при удалении задачи: " + err.Error()})
-			fmt.Printf("Ошибка при удалении задачи taskDoneHandler")
+            writeJson(w, map[string]string{"error": "Ошибка при удалении задачи: " + err.Error()}, http.StatusInternalServerError)
             return
         }
     } else {
         // Для периодической задачи - обновляем дату
         nextDate, err := utils.NextDate(time.Now(), task.Date, task.Repeat)
-		fmt.Printf("Передана дата NextDate из taskDoneHandler текущая : %s\n", task.Date)
-		fmt.Printf("Передана дата time.Now из taskDoneHandler : %s\n", time.Now())
         if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка расчета следующей даты: " + err.Error()})
-            fmt.Printf("Ошибка расчета следующей даты taskDoneHandler")
-			return
+            writeJson(w, map[string]string{"error": "Ошибка расчета следующей даты: " + err.Error()}, http.StatusBadRequest)
+            return
         }
-        fmt.Printf("Новая дата taskDoneHandler: %s\n", nextDate)
+                    
         err = db.UpdateDate(nextDate, id)
         if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка обновления даты: " + err.Error()})
-            fmt.Printf("Ошибка обновления датыtaskDoneHandler")
-			return
+            writeJson(w, map[string]string{"error": "Ошибка обновления даты: " + err.Error()}, http.StatusInternalServerError)
+            return
         }
-		 // Проверяем, что дата обновилась
+                    
+        // Проверяем обновление даты
         updatedTask, err := db.GetTask(id)
         if err != nil {
-            writeJson(w, map[string]string{"error": "Ошибка получения обновленной задачи: " + err.Error()})
+            writeJson(w, map[string]string{"error": "Ошибка получения обновленной задачи: " + err.Error()}, http.StatusInternalServerError)
             return
-        }
-        fmt.Printf("Полученная задача из БД после обновления даты taskDoneHandler: %+v\n", task)
-        fmt.Printf("Дата после обновления в БД taskDoneHandler: %s\n", updatedTask.Date)
-        
+            }
+                    
         if updatedTask.Date != nextDate {
-            writeJson(w, map[string]string{"error": "Дата не обновилась в базе данных"})
+            writeJson(w, map[string]string{"error": "Дата не обновилась в базе данных"}, http.StatusInternalServerError)
             return
-        }
-		// Обновляем дату в объекте задачи
+            }
+                    
         task.Date = nextDate
-		fmt.Printf("Обновленная дата в объекте задачи task.Date = nextDate в taskDoneHandler : %s\n", task.Date)
     }
-    
-    // Возвращаем пустой JSON
-    writeJson(w, response)
+                
+    //writeJson(w, response, http.StatusNoContent)
+	// Возвращаем пустой ответ с кодом 204
+    writeJson(w, nil, http.StatusNoContent)
 }

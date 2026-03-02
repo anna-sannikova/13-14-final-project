@@ -16,7 +16,7 @@ type TasksResp struct {
 func tasksHandler(w http.ResponseWriter, r *http.Request) {
     tasks, err := db.Tasks(50)
     if err != nil {
-        writeJson(w, map[string]string{"error": "Ошибка получения задач: " + err.Error()})
+        writeJson(w, map[string]string{"error": "Ошибка получения задач: " + err.Error()},http.StatusInternalServerError)
         return
     }
     
@@ -46,7 +46,7 @@ func tasksHandler(w http.ResponseWriter, r *http.Request) {
         response["tasks"] = []map[string]string{}
     }
     
-    writeJson(w, response)
+    writeJson(w, response, http.StatusOK)
 }	
 
 func init() {

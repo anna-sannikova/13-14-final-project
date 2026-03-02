@@ -28,17 +28,12 @@ const dateFormat = "20060102"
 func AddTask(task *Task) (int64, error) {
 	
 	fmt.Printf("Добавление задачи: %+v\n", task)
-	//fmt.Printf("Дата не указана, установлена текущая: %s\n", task.Date)
-    // Добавляем проверку на пустые поля перед добавлением
+	// Добавляем проверку на пустые поля перед добавлением
     if task.Title == ""{
         return 0, errors.New("Не заполнены обязательные поля")
 		fmt.Printf("Не заполнен Заголовок")
     }
-    // Если дата не указана, устанавливаем текущую
-    //if task.Date == "" {
-    //    task.Date = time.Now().Format(dateFormat)
-    //    fmt.Printf("Дата не указана, установлена текущая: %s\n", task.Date)
-    //}
+    
     
     // Проверяем корректность формата даты
     _, err := time.Parse(dateFormat, task.Date)
@@ -209,15 +204,6 @@ func CheckDate(task *Task) error {
     }
     
     // Проверка на дату в прошлом с учетом повторений
-    //if t.Truncate(24 * time.Hour).Before(now.Truncate(24 * time.Hour)) {
-        // Разрешаем даты в прошлом только для задач с повторением
-    //    if task.Repeat == "" {
-    //        fmt.Printf("Ошибка проверки даты: Дата не может быть меньше сегодняшней CheckDate\n")
-    //        return errors.New("Ошибка проверки даты: Дата не может быть меньше сегодняшней")
-    //    }
-   // }
-
-      // Проверка на дату в прошлом с учетом повторений
     if t.Truncate(24 * time.Hour).Before(now.Truncate(24 * time.Hour)) {
         // Для задач с повторением вычисляем следующую дату
         if task.Repeat != "" {
@@ -253,12 +239,6 @@ func CheckDate(task *Task) error {
             return errors.New("Ошибка вычисления следующей даты")
         }
         
-        // Проверяем, что следующая дата не в прошлом
-        //nextTime, _ := time.Parse("20060102", next)
-        //if nextTime.Before(now) {
-        //    fmt.Printf("Следующая дата повторения не может быть в прошлом CheckDate \n")
-        //    return errors.New("Следующая дата повторения не может быть в прошлом")
-        //}
     }
     
     fmt.Printf("--- Конец проверки задачи ---\n")
@@ -297,7 +277,10 @@ func Tasks(limit int) ([]*Task, error) {
         }
         tasks = append(tasks, task)
     }
-    
+     // Проверяем ошибки после обработки всех строк
+    if err = rows.Err(); err != nil {
+        return nil, err
+    }
     // Возвращаем пустой срез вместо nil
     if tasks == nil {
         return []*Task{}, nil
